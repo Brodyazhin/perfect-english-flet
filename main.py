@@ -55,16 +55,22 @@ TYPE_INFO = {
 
 PROMO_CODES = {"WELCOME": 0.10, "STUDENT": 0.20, "FRIEND": 0.15}
 
-# Нижний отступ для экранов БЕЗ navigation_bar — чтобы системные кнопки Android
-# (3-кнопочная навигация / gesture bar) не перекрывали интерфейс.
 SAFE_BOTTOM_NO_NAV = 80
 SAFE_BOTTOM_NAV = 14
 
 
-def build_quiz(words, count=10):
+def build_quiz(words, distractor_pool=None, count=10):
+    """
+    words — пул для вопросов (из какого подраздела/раздела)
+    distractor_pool — откуда брать неправильные варианты (обычно весь раздел).
+    Приоритет: distractor_pool → все слова.
+    """
     if len(words) < 4:
         return []
+    if distractor_pool is None:
+        distractor_pool = words
     all_words = all_words_flat()
+
     sample = random.sample(words, min(count, len(words)))
     questions = []
     for i, w in enumerate(sample):
@@ -73,11 +79,18 @@ def build_quiz(words, count=10):
             prompt, correct, field = w["en"], w["ru"], "ru"
         else:
             prompt, correct, field = w["ru"], w["en"], "en"
-        candidates = list({x[field] for x in all_words if x[field] != correct})
+
+        # 1) сначала из distractor_pool (тот же раздел)
+        candidates = list({x[field] for x in distractor_pool if x[field] != correct})
+        # 2) если мало — из всех
+        if len(candidates) < 3:
+            candidates = list({x[field] for x in all_words if x[field] != correct})
+        # 3) крайний случай — из самого пула
         if len(candidates) < 3:
             candidates = list({x[field] for x in words if x[field] != correct})
         if len(candidates) < 3:
             continue
+
         distractors = random.sample(candidates, 3)
         options = distractors + [correct]
         random.shuffle(options)
@@ -100,7 +113,6 @@ def main(page: ft.Page):
     state.record_activity()
 
     def wrap(content, bottom=SAFE_BOTTOM_NAV):
-        """Обёртка с отступами. bottom=80 для экранов без navigation_bar."""
         return ft.Container(
             content=content,
             padding=ft.Padding(left=14, right=14, top=8, bottom=bottom),
@@ -276,7 +288,7 @@ def main(page: ft.Page):
             (["оплат", "купить", "подписк", "тариф"],
              "💳 Раздел «Подписка» или голубая карточка на главной.\n⭐ Плюс 199 ₽, 👑 Премиум 499 ₽."),
             (["промокод", "скидк"],
-             "🎟 WELCOME (−10%), STUDENT (−20%), FRIEND (−15%)"),
+             "🎟 WELCOME (−10%), STUDENT (−20%), FRIEND (−15%)\n\nВведите в диалоге оплаты по кнопке «🎟 Промокод»."),
             (["перевод", "перевест"],
              "🔍 Нажмите «Показать перевод» на карточке."),
             (["баг", "ошибк", "не работает"],
@@ -453,7 +465,6 @@ def main(page: ft.Page):
     # --- FAQ ---
     def faq_view():
         expanded = {}
-        # faq_list без expand=True — скроллится родительский body
         faq_list = ft.Column(spacing=6,
                              horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
@@ -571,7 +582,6 @@ def main(page: ft.Page):
         item = current_section_data["item"]
         accent = item.get("color", "#7c9cf5")
 
-        # ⭐ ИСПРАВЛЕНО: subs_list теперь со scroll, а не с expand без scroll
         subs_list = ft.Column(
             spacing=8,
             expand=True,
@@ -628,7 +638,6 @@ def main(page: ft.Page):
             subs_list,
         ], expand=True, spacing=0)
 
-        # Без navigation_bar → SAFE_BOTTOM_NO_NAV
         return ft.View(
             controls=[
                 ft.AppBar(title=ft.Text(name, weight=ft.FontWeight.BOLD, size=16,
@@ -674,19 +683,16 @@ def main(page: ft.Page):
         def start_test(e):
             words = current_cards_data["words"]
             title = current_cards_data["title"]
-            if len(words) < 4:
-                page.show_dialog(ft.AlertDialog(
-                    title=ft.Text("Мало карточек"),
-                    content=ft.Text("Для теста нужно минимум 4 карточки."),
-                    actions=[ft.TextButton("Ок", on_click=lambda e: page.pop_dialog())]
-                ))
-                return
-            questions = build_quiz(words)
-            if not questions:
-                return
-            current_quiz.update({"questions": questions, "current": 0, "score": 0,
-                                 "section_name": title, "selected_idx": None})
-            navigate("/quiz")
+            section_name = current_section_data.get("name")
+            if section_name and section_name in DATA:
+                section_words = collect_words(DATA[section_name])
+            else:
+                section_words = all_words_flat()
+            start_quiz_by_words(
+                words, title,
+                distractor_pool=section_words,
+                source="cards",
+            )
 
         def next_word(e):
             if not state.can_see_more():
@@ -811,15 +817,48 @@ def main(page: ft.Page):
                 )
             )
 
-        def nav_btn(icon, color, size, on_click, diameter):
-            return ft.Container(
-                content=ft.Icon(icon, color=ft.Colors.WHITE, size=size),
-                bgcolor=color,
-                width=diameter, height=diameter,
-                border_radius=diameter // 2,
-                alignment=ft.Alignment.CENTER,
-                on_click=on_click,
-            )
+        # ⭐ 3 кнопки: Назад / Изучено / Дальше
+        bottom_row = ft.Row([
+            ft.Button(
+                content=ft.Text("‹ Назад", size=13,
+                                color=ft.Colors.WHITE, weight=ft.FontWeight.W_500),
+                expand=True, height=46,
+                bgcolor=ft.Colors.INDIGO_400,
+                on_click=prev_word,
+                style=ft.ButtonStyle(
+                    shape=ft.RoundedRectangleBorder(radius=12),
+                    padding=ft.Padding(left=6, right=6, top=6, bottom=6),
+                ),
+            ),
+            ft.Button(
+                content=ft.Row([
+                    ft.Icon(ft.Icons.CHECK, size=16, color=ft.Colors.WHITE),
+                    ft.Text("Изучено", size=13,
+                            color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD),
+                ], alignment=ft.MainAxisAlignment.CENTER,
+                   vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                   spacing=4, tight=True),
+                expand=True, height=46,
+                bgcolor=ft.Colors.GREEN_500,
+                on_click=mark_known,
+                style=ft.ButtonStyle(
+                    shape=ft.RoundedRectangleBorder(radius=12),
+                    padding=ft.Padding(left=6, right=6, top=6, bottom=6),
+                ),
+            ),
+            ft.Button(
+                content=ft.Text("Дальше ›", size=13,
+                                color=ft.Colors.WHITE, weight=ft.FontWeight.W_500),
+                expand=True, height=46,
+                bgcolor=ft.Colors.INDIGO_400,
+                on_click=next_word,
+                style=ft.ButtonStyle(
+                    shape=ft.RoundedRectangleBorder(radius=12),
+                    padding=ft.Padding(left=6, right=6, top=6, bottom=6),
+                ),
+            ),
+        ], spacing=6,
+           vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
         main_col = ft.Column([
             ft.ProgressBar(
@@ -850,18 +889,7 @@ def main(page: ft.Page):
                 expand=True,
             ),
             ft.Container(height=12),
-            ft.Row([
-                nav_btn(ft.Icons.ARROW_BACK_IOS, ft.Colors.INDIGO_400, 22, prev_word, 44),
-                ft.Container(
-                    content=ft.Row([
-                        nav_btn(ft.Icons.CLOSE, ft.Colors.RED_400, 28, next_word, 54),
-                        nav_btn(ft.Icons.CHECK, ft.Colors.GREEN_500, 28, mark_known, 54),
-                    ], spacing=26, alignment=ft.MainAxisAlignment.CENTER),
-                    expand=True,
-                ),
-                nav_btn(ft.Icons.ARROW_FORWARD_IOS, ft.Colors.INDIGO_400, 22, next_word, 44),
-            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-               vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            bottom_row,
         ], horizontal_alignment=ft.CrossAxisAlignment.CENTER,
            expand=True, spacing=0)
 
@@ -882,14 +910,16 @@ def main(page: ft.Page):
                                       on_click=toggle_fav),
                     ]
                 ),
-                # Без navigation_bar → SAFE_BOTTOM_NO_NAV
                 wrap(main_col, SAFE_BOTTOM_NO_NAV),
             ],
             padding=0, spacing=0
         )
 
     # --- КВИЗЫ ---
-    current_quiz = {"questions": [], "current": 0, "score": 0, "section_name": "", "selected_idx": None}
+    current_quiz = {
+        "questions": [], "current": 0, "score": 0,
+        "section_name": "", "selected_idx": None, "source": "select",
+    }
 
     def quiz_select_view():
         cards = []
@@ -910,7 +940,10 @@ def main(page: ft.Page):
                 ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 bgcolor=ft.Colors.DEEP_ORANGE_400, padding=12,
                 border_radius=14, margin=ft.Margin(bottom=8),
-                on_click=lambda e: start_quiz_by_words(all_words, "🎲 Случайный тест")
+                on_click=lambda e: start_quiz_by_words(
+                    all_words, "🎲 Случайный тест",
+                    distractor_pool=all_words, source="select",
+                )
             )
         )
 
@@ -934,7 +967,8 @@ def main(page: ft.Page):
                     border=ft.Border.all(2, accent if has_enough else ft.Colors.GREY_300),
                     padding=12, border_radius=14, margin=ft.Margin(bottom=8),
                     on_click=lambda e, w=words, n=name, ok=has_enough: (
-                        start_quiz_by_words(w, n) if ok else None
+                        start_quiz_by_words(w, n, distractor_pool=w, source="select")
+                        if ok else None
                     ),
                 )
             )
@@ -966,7 +1000,7 @@ def main(page: ft.Page):
             padding=0, spacing=0
         )
 
-    def start_quiz_by_words(words_pool, title):
+    def start_quiz_by_words(words_pool, title, distractor_pool=None, source="select"):
         if len(words_pool) < 4:
             page.show_dialog(ft.AlertDialog(
                 title=ft.Text("Мало карточек"),
@@ -974,11 +1008,16 @@ def main(page: ft.Page):
                 actions=[ft.TextButton("Ок", on_click=lambda e: page.pop_dialog())]
             ))
             return
-        questions = build_quiz(words_pool)
+        if distractor_pool is None:
+            distractor_pool = words_pool
+        questions = build_quiz(words_pool, distractor_pool=distractor_pool)
         if not questions:
             return
-        current_quiz.update({"questions": questions, "current": 0, "score": 0,
-                             "section_name": title, "selected_idx": None})
+        current_quiz.update({
+            "questions": questions, "current": 0, "score": 0,
+            "section_name": title, "selected_idx": None,
+            "source": source,
+        })
         navigate("/quiz")
 
     def save_quiz_result():
@@ -991,6 +1030,15 @@ def main(page: ft.Page):
         })
         state.progress["quiz_history"] = state.progress["quiz_history"][-50:]
         state.save_progress()
+
+    def go_back_from_quiz():
+        """Возврат туда, откуда пришли в тест."""
+        source = current_quiz.get("source", "select")
+        if source == "cards" and current_cards_data.get("words"):
+            current_cards_data["show_translation"] = False
+            navigate("/flashcards")
+        else:
+            navigate("/quiz_select")
 
     def quiz_result_view():
         total = len(current_quiz["questions"])
@@ -1010,8 +1058,14 @@ def main(page: ft.Page):
         def restart(e):
             start_quiz_by_words(
                 [q["word"] for q in current_quiz["questions"]],
-                current_quiz["section_name"]
+                current_quiz["section_name"],
+                distractor_pool=[q["word"] for q in current_quiz["questions"]]
+                                 + all_words_flat(),
+                source=current_quiz.get("source", "select"),
             )
+
+        source = current_quiz.get("source", "select")
+        back_label = "К карточкам" if source == "cards" else "Другая тема"
 
         result_card = ft.Container(
             content=ft.Column([
@@ -1044,10 +1098,10 @@ def main(page: ft.Page):
             ),
             ft.Container(height=8),
             ft.Button(
-                content=ft.Text("Другая тема", color=ft.Colors.WHITE, size=14),
+                content=ft.Text(back_label, color=ft.Colors.WHITE, size=14),
                 bgcolor=ft.Colors.BLUE_500,
                 height=48, expand=True,
-                on_click=lambda e: navigate("/quiz_select"),
+                on_click=lambda e: go_back_from_quiz(),
             ),
         ], horizontal_alignment=ft.CrossAxisAlignment.CENTER,
            spacing=0, scroll=ft.ScrollMode.AUTO, expand=True)
@@ -1056,8 +1110,7 @@ def main(page: ft.Page):
             controls=[
                 ft.AppBar(title=ft.Text("Результат", size=17), bgcolor=ft.Colors.TRANSPARENT,
                           leading=ft.IconButton(ft.Icons.ARROW_BACK,
-                                                on_click=lambda e: navigate("/quiz_select"))),
-                # Без navigation_bar → SAFE_BOTTOM_NO_NAV
+                                                on_click=lambda e: go_back_from_quiz())),
                 wrap(body, SAFE_BOTTOM_NO_NAV),
             ],
             padding=0, spacing=0
@@ -1094,12 +1147,15 @@ def main(page: ft.Page):
             page.update()
 
         def exit_quiz(e):
+            def do_exit(ev):
+                page.pop_dialog()
+                go_back_from_quiz()
             page.show_dialog(ft.AlertDialog(
-                title=ft.Text("Выйти?"),
+                title=ft.Text("Выйти из теста?"),
                 content=ft.Text("Прогресс не сохранится."),
                 actions=[
                     ft.TextButton("Отмена", on_click=lambda e: page.pop_dialog()),
-                    ft.TextButton("Выйти", on_click=lambda e: (page.pop_dialog(), navigate("/quiz_select")))
+                    ft.TextButton("Выйти", on_click=do_exit),
                 ]
             ))
 
@@ -1212,7 +1268,6 @@ def main(page: ft.Page):
                                      padding=ft.Padding(left=8, right=14, top=6, bottom=6))
                     ]
                 ),
-                # Без navigation_bar → SAFE_BOTTOM_NO_NAV
                 wrap(body, SAFE_BOTTOM_NO_NAV),
             ],
             padding=0, spacing=0
@@ -1303,7 +1358,7 @@ def main(page: ft.Page):
                             color=ft.Colors.BLUE_500, weight=ft.FontWeight.BOLD),
                 ]
                 if pstate["promo"]:
-                    items.append(ft.Text(f"✅ {pstate['promo']}: −{int(pstate['discount']*100)}%",
+                    items.append(ft.Text(f"✅ Промокод применён: −{int(pstate['discount']*100)}%",
                                          size=11, color=ft.Colors.GREEN_600))
                 if pstate["error_msg"]:
                     items.append(ft.Text(pstate["error_msg"], size=11,
@@ -1328,7 +1383,8 @@ def main(page: ft.Page):
                         on_click=lambda e: (pstate.update({"method": "sbp"}), set_step("card")),
                     ),
                     ft.Row([
-                        ft.TextButton("🎟 Промокод", on_click=lambda e: set_step("promo")),
+                        ft.TextButton("🎟 У меня есть промокод",
+                                      on_click=lambda e: set_step("promo")),
                         ft.TextButton("Отмена", on_click=close),
                     ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
                 ]
@@ -1378,7 +1434,7 @@ def main(page: ft.Page):
                 return ft.Column(items, spacing=6, tight=True)
 
             if step == "promo":
-                promo_field = ft.TextField(label="Промокод", hint_text="WELCOME",
+                promo_field = ft.TextField(label="Промокод", hint_text="Введите код",
                                             capitalization=ft.TextCapitalization.CHARACTERS,
                                             text_size=13)
 
@@ -1389,12 +1445,14 @@ def main(page: ft.Page):
                         pstate["promo"] = code
                         set_step("method")
                     else:
-                        pstate["error_msg"] = "Не найден"
+                        pstate["error_msg"] = "Промокод не найден"
                         render()
 
                 items = [
-                    ft.Text("🎟 Промокод", size=15, weight=ft.FontWeight.BOLD),
-                    ft.Text("WELCOME, STUDENT, FRIEND", size=10, color=ft.Colors.GREY_500),
+                    ft.Text("🎟 Промокод", size=16, weight=ft.FontWeight.BOLD),
+                    ft.Text("Введите ваш промокод", size=11,
+                            color=ft.Colors.GREY_600),
+                    ft.Container(height=4),
                     promo_field,
                 ]
                 if pstate["error_msg"]:
@@ -1539,6 +1597,18 @@ def main(page: ft.Page):
                 padding=12, border_radius=12, margin=ft.Margin(top=6, bottom=10),
             )
 
+        promo_hint = ft.Container(
+            content=ft.Row([
+                ft.Icon(ft.Icons.LOCAL_OFFER, color=ft.Colors.PURPLE_400, size=16),
+                ft.Text("Есть промокод? Введите его при оплате",
+                        size=11, color=ft.Colors.GREY_600, italic=True, expand=True),
+            ], spacing=6),
+            padding=ft.Padding(left=8, right=8, top=6, bottom=6),
+            bgcolor=ft.Colors.with_opacity(0.08, ft.Colors.PURPLE),
+            border_radius=10,
+            margin=ft.Margin(top=4, bottom=10),
+        )
+
         body = ft.Column([
             make_card("Бесплатный", "free", 0,
                       ["30 карточек в день", "Базовый раздел"],
@@ -1549,6 +1619,7 @@ def main(page: ft.Page):
             make_card("Премиум", "premium", 499,
                       ["Безлимит", "Экспорт прогресса", "Приоритетная поддержка"],
                       ft.Colors.AMBER_600),
+            promo_hint,
             history_block,
         ], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True)
 
@@ -1556,7 +1627,6 @@ def main(page: ft.Page):
             controls=[
                 ft.AppBar(title=ft.Text("Подписка", size=17), bgcolor=ft.Colors.TRANSPARENT,
                           leading=ft.IconButton(ft.Icons.ARROW_BACK, on_click=lambda e: navigate("/"))),
-                # Без navigation_bar → SAFE_BOTTOM_NO_NAV
                 wrap(body, SAFE_BOTTOM_NO_NAV),
             ],
             padding=0, spacing=0
@@ -1564,7 +1634,6 @@ def main(page: ft.Page):
 
     # --- ПОИСК / ИЗБРАННОЕ / СТАТИСТИКА ---
     def search_view():
-        # ⭐ ИСПРАВЛЕНО: results_list теперь со scroll
         results_list = ft.Column(
             spacing=8,
             expand=True,
