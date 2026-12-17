@@ -27,8 +27,8 @@ jobs:
         uses: flet-dev/flet-build-action@v1
         with:
           target: apk
-          runner-python-version: "3.14"
-          bundled-python-version: "3.14"
+          runner-python-version: "3.12"
+          bundled-python-version: "3.12"
           install-linux-dependencies: false
           build-number: "1"
 
