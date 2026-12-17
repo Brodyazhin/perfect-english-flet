@@ -13,10 +13,10 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install Pillow for icon
+      - name: Create venv and install deps
         run: |
           uv venv
-          uv pip install pillow
+          uv pip install flet-cli pillow
 
       - name: Generate app icon
         run: |
@@ -29,13 +29,13 @@ jobs:
           target: apk
           runner-python-version: "3.12"
           bundled-python-version: "3.12"
-          install-linux-dependencies: false
           build-number: "1"
 
       - name: Collect APKs
         run: |
           mkdir -p final_apks
           find . -name "*.apk" -type f -exec cp {} final_apks/ \;
+          echo "Найдено APK файлов:"
           ls -la final_apks/
 
       - name: Upload APK
