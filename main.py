@@ -102,6 +102,11 @@ def build_quiz(words, distractor_pool=None, count=10):
 
 
 def main(page: ft.Page):
+        try:
+        if hasattr(page, "window") and page.window:
+            page.window.icon = "assets/icon.png"
+    except Exception:
+        pass
     page.title = "Perfect English"
     page.theme_mode = (ft.ThemeMode.DARK
                        if state.progress.get("theme_mode") == "dark"
