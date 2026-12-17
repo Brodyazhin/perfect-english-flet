@@ -13,15 +13,17 @@ jobs:
         with:
           enable-cache: true
 
-      # Создаем виртуальное окружение и ставим flet-cli
-      - name: Install Flet CLI
+      - name: Create venv and install deps
         run: |
           uv venv
-          uv pip install flet-cli
+          uv pip install flet-cli pillow
+
+      - name: Generate app icon
+        run: |
+          uv run python generate_icon.py
 
       - name: Verify Flet
         run: |
-          # Активируем окружение и проверяем версию
           source .venv/bin/activate
           flet --version
 
