@@ -13,33 +13,29 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Create venv and install deps
+      - name: Install Pillow for icon
         run: |
           uv venv
-          uv pip install flet-cli pillow
+          uv pip install pillow
 
       - name: Generate app icon
         run: |
           uv run python generate_icon.py
-
-      - name: Verify Flet
-        run: |
-          source .venv/bin/activate
-          flet --version
+          ls -la assets/icon.png
 
       - name: Build APK
         uses: flet-dev/flet-build-action@v1
         with:
           target: apk
-          runner-python-version: "3.12"
-          bundled-python-version: "3.12"
+          runner-python-version: "3.14"
+          bundled-python-version: "3.14"
+          install-linux-dependencies: false
           build-number: "1"
 
       - name: Collect APKs
         run: |
           mkdir -p final_apks
           find . -name "*.apk" -type f -exec cp {} final_apks/ \;
-          echo "Найдено APK файлов:"
           ls -la final_apks/
 
       - name: Upload APK
