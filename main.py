@@ -8,13 +8,25 @@ from subscription import state, TIERS
 
 
 FAQ_DATA = {
+    "👤 Аккаунт и вход": [
+        {"q": "Как зарегистрироваться?",
+         "a": "На стартовом экране выберите вкладку «Регистрация», введите email и пароль (минимум 6 символов), подтвердите пароль и нажмите «Зарегистрироваться»."},
+        {"q": "Зачем нужен аккаунт?",
+         "a": "Для каждого пользователя отдельно сохраняются: изученные карточки, избранное, streak, история квизов, транзакции и выбранный тариф. Все данные хранятся локально на устройстве."},
+        {"q": "Можно ли без регистрации?",
+         "a": "Да, нажмите «Продолжить как гость». Прогресс гостя тоже сохраняется, но не привязан к email."},
+        {"q": "Как выйти из аккаунта?",
+         "a": "На главном экране нажмите иконку выхода в правом верхнем углу и подтвердите."},
+        {"q": "Где хранятся данные?",
+         "a": "В локальных JSON-файлах: users.json (профили, прогресс, тарифы) и session.json (текущая сессия). Интернет не требуется."},
+    ],
     "💳 Подписка и оплата": [
         {"q": "Как оформить подписку?",
          "a": "На главном экране нажмите на голубую карточку тарифа сверху или перейдите в раздел «Подписка»."},
         {"q": "Какие тарифы доступны?",
          "a": "🆓 Бесплатный — 30 карточек в день.\n⭐ Плюс — 199 ₽/мес.\n👑 Премиум — 499 ₽/мес."},
         {"q": "Есть ли пробный период?",
-         "a": "Да, 7 дней тарифа Плюс при первом запуске."},
+         "a": "Да, 7 дней тарифа Плюс при регистрации / первом входе."},
         {"q": "Какие промокоды есть?",
          "a": "🎟 WELCOME (−10%), STUDENT (−20%), FRIEND (−15%)."},
     ],
@@ -60,11 +72,6 @@ SAFE_BOTTOM_NAV = 14
 
 
 def build_quiz(words, distractor_pool=None, count=10):
-    """
-    words — пул для вопросов (из какого подраздела/раздела)
-    distractor_pool — откуда брать неправильные варианты (обычно весь раздел).
-    Приоритет: distractor_pool → все слова.
-    """
     if len(words) < 4:
         return []
     if distractor_pool is None:
@@ -80,12 +87,9 @@ def build_quiz(words, distractor_pool=None, count=10):
         else:
             prompt, correct, field = w["ru"], w["en"], "en"
 
-        # 1) сначала из distractor_pool (тот же раздел)
         candidates = list({x[field] for x in distractor_pool if x[field] != correct})
-        # 2) если мало — из всех
         if len(candidates) < 3:
             candidates = list({x[field] for x in all_words if x[field] != correct})
-        # 3) крайний случай — из самого пула
         if len(candidates) < 3:
             candidates = list({x[field] for x in words if x[field] != correct})
         if len(candidates) < 3:
@@ -103,14 +107,13 @@ def build_quiz(words, distractor_pool=None, count=10):
 
 def main(page: ft.Page):
     page.title = "Perfect English"
-    page.theme_mode = (ft.ThemeMode.DARK
-                       if state.progress.get("theme_mode") == "dark"
-                       else ft.ThemeMode.LIGHT)
+    if state.current_user and state.progress.get("theme_mode") == "dark":
+        page.theme_mode = ft.ThemeMode.DARK
+    else:
+        page.theme_mode = ft.ThemeMode.LIGHT
     page.padding = 0
     page.spacing = 0
     page.theme = ft.Theme(color_scheme_seed=ft.Colors.BLUE)
-
-    state.record_activity()
 
     def wrap(content, bottom=SAFE_BOTTOM_NAV):
         return ft.Container(
@@ -123,6 +126,8 @@ def main(page: ft.Page):
         {"text": "👋 Привет! Я техподдержка Perfect English.\nЧем могу помочь? Выберите тему ниже или задайте вопрос — а в разделе ❓ FAQ вы найдёте ответы на частые вопросы.", "is_user": False}
     ]
 
+    auth_state = {"mode": "login", "email": "", "pass": "", "pass2": "", "error": ""}
+
     def toggle_theme(e):
         new_mode = (ft.ThemeMode.DARK if page.theme_mode == ft.ThemeMode.LIGHT
                     else ft.ThemeMode.LIGHT)
@@ -131,12 +136,15 @@ def main(page: ft.Page):
         page.update()
 
     def navigate(route):
+        if route != "/auth" and not state.current_user:
+            route = "/auth"
         page.views.clear()
         views = {
             "/": home_view, "/section": section_view, "/flashcards": flashcards_view,
             "/search": search_view, "/favorites": favorites_view, "/stats": stats_view,
             "/subscription": subscription_view, "/support": support_view,
             "/faq": faq_view, "/quiz_select": quiz_select_view, "/quiz": quiz_view,
+            "/auth": auth_view,
         }
         page.views.append(views[route]())
         page.update()
@@ -144,6 +152,22 @@ def main(page: ft.Page):
     # --- ГЛАВНОЕ МЕНЮ ---
     def home_view():
         tier = TIERS[state.license["tier"]]
+
+        def logout_confirm(e):
+            def do_logout(ev):
+                page.pop_dialog()
+                state.logout()
+                reset_ui_session()
+                page.theme_mode = ft.ThemeMode.LIGHT
+                navigate("/auth")
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text("Выйти из аккаунта?"),
+                content=ft.Text("Прогресс сохранится в вашем профиле."),
+                actions=[
+                    ft.TextButton("Отмена", on_click=lambda e: page.pop_dialog()),
+                    ft.TextButton("Выйти", on_click=do_logout),
+                ]
+            ))
 
         section_cards = []
         for name, item in DATA.items():
@@ -203,12 +227,15 @@ def main(page: ft.Page):
                 on_click=lambda e: continue_learning()
             )
 
+        user_name = state.display_name()
         header_card = ft.Container(
             content=ft.Row([
                 ft.Column([
                     ft.Text(f"{tier['icon']} {tier['name']}",
                             weight=ft.FontWeight.BOLD, size=15),
-                    ft.Text("Управление подпиской", size=11, color=ft.Colors.WHITE_70),
+                    ft.Text(f"Управление подпиской · {user_name}", size=11,
+                            color=ft.Colors.WHITE_70, max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS),
                 ], expand=True, spacing=2),
                 ft.Icon(ft.Icons.DIAMOND, color=ft.Colors.ORANGE_400, size=26)
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -260,7 +287,10 @@ def main(page: ft.Page):
                                       icon_color=ft.Colors.PURPLE_400,
                                       on_click=lambda e: navigate("/stats")),
                         ft.IconButton(ft.Icons.BRIGHTNESS_6, icon_color=ft.Colors.ORANGE_400,
-                                      on_click=toggle_theme)
+                                      on_click=toggle_theme),
+                        ft.IconButton(ft.Icons.LOGOUT, tooltip="Выйти",
+                                      icon_color=ft.Colors.RED_400,
+                                      on_click=logout_confirm),
                     ]
                 ),
                 wrap(body, SAFE_BOTTOM_NAV),
@@ -283,6 +313,14 @@ def main(page: ft.Page):
         rules = [
             (["привет", "здравств", "hello", "hi"],
              "👋 Здравствуйте! Задайте вопрос или выберите тему ниже."),
+            (["аккаунт", "регистрац", "войти", "вход", "логин"],
+             "👤 На стартовом экране можно войти или зарегистрироваться по email и паролю (минимум 6 символов).\n\nКаждый аккаунт хранит свой прогресс, избранное, streak и тариф отдельно на устройстве."),
+            (["пароль", "забыл"],
+             "🔑 Пароль хранится локально в виде хэша. Если забыли — можно зарегистрировать новый email или удалить users.json в тестовом режиме."),
+            (["гость", "без регистрации"],
+             "🙂 Нажмите «Продолжить как гость» — прогресс тоже сохраняется локально, но привязан к гостевому профилю."),
+            (["выйти", "выход", "logout"],
+             "🚪 На главном экране нажмите иконку выхода в правом верхнем углу."),
             (["тест", "квиз", "quiz"],
              "🧠 Откройте подраздел и нажмите 🧠 в правом верхнем углу на экране карточек."),
             (["оплат", "купить", "подписк", "тариф"],
@@ -623,20 +661,24 @@ def main(page: ft.Page):
 
         render_subs()
 
+        search_field = ft.TextField(
+            hint_text="Поиск по темам…",
+            prefix_icon=ft.Icons.SEARCH,
+            on_change=lambda e: render_subs(e.control.value),
+            border_radius=14, filled=True,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border_color=ft.Colors.TRANSPARENT,
+            text_size=13,
+            width=float("inf"),
+            content_padding=ft.Padding(left=14, right=14, top=10, bottom=10),
+        )
+
         body = ft.Column([
-            ft.TextField(
-                hint_text="Поиск по темам…",
-                prefix_icon=ft.Icons.SEARCH,
-                on_change=lambda e: render_subs(e.control.value),
-                border_radius=14, filled=True,
-                bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
-                border_color=ft.Colors.TRANSPARENT,
-                text_size=13,
-                content_padding=ft.Padding(left=14, right=14, top=10, bottom=10),
-            ),
+            search_field,
             ft.Container(height=6),
             subs_list,
-        ], expand=True, spacing=0)
+        ], expand=True, spacing=0,
+           horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
         return ft.View(
             controls=[
@@ -817,7 +859,6 @@ def main(page: ft.Page):
                 )
             )
 
-        # ⭐ 3 кнопки: Назад / Изучено / Дальше
         bottom_row = ft.Row([
             ft.Button(
                 content=ft.Text("‹ Назад", size=13,
@@ -921,6 +962,203 @@ def main(page: ft.Page):
         "section_name": "", "selected_idx": None, "source": "select",
     }
 
+    def reset_ui_session():
+        current_cards_data.update({"words": [], "index": 0, "title": "", "show_translation": False})
+        current_quiz.update({"questions": [], "current": 0, "score": 0,
+                             "section_name": "", "selected_idx": None, "source": "select"})
+        current_section_data.clear()
+        chat_messages.clear()
+        chat_messages.append({
+            "text": "👋 Привет! Я техподдержка Perfect English.\nЧем могу помочь?",
+            "is_user": False
+        })
+        auth_state.update({"mode": "login", "email": "", "pass": "", "pass2": "", "error": ""})
+
+    def auth_view():
+        mode = auth_state["mode"]
+
+        email_field = ft.TextField(
+            label="Email",
+            value=auth_state["email"],
+            hint_text="you@example.com",
+            keyboard_type=ft.KeyboardType.EMAIL,
+            prefix_icon=ft.Icons.EMAIL,
+            border_radius=14, filled=True,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border_color=ft.Colors.TRANSPARENT,
+            text_size=14,
+            width=float("inf"),
+            content_padding=ft.Padding(left=14, right=14, top=12, bottom=12),
+        )
+        pass_field = ft.TextField(
+            label="Пароль",
+            value=auth_state["pass"],
+            password=True,
+            can_reveal_password=True,
+            prefix_icon=ft.Icons.LOCK,
+            border_radius=14, filled=True,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border_color=ft.Colors.TRANSPARENT,
+            text_size=14,
+            width=float("inf"),
+            content_padding=ft.Padding(left=14, right=14, top=12, bottom=12),
+        )
+        pass2_field = ft.TextField(
+            label="Повторите пароль",
+            value=auth_state["pass2"],
+            password=True,
+            can_reveal_password=True,
+            prefix_icon=ft.Icons.LOCK,
+            visible=(mode == "register"),
+            border_radius=14, filled=True,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border_color=ft.Colors.TRANSPARENT,
+            text_size=14,
+            width=float("inf"),
+            content_padding=ft.Padding(left=14, right=14, top=12, bottom=12),
+        )
+
+        def submit(e):
+            email_val = (email_field.value or "").strip()
+            p1 = pass_field.value or ""
+            p2 = pass2_field.value or ""
+            auth_state["email"] = email_val
+            auth_state["pass"] = p1
+            auth_state["pass2"] = p2
+            if auth_state["mode"] == "register":
+                ok, err = state.register(email_val, p1, p2)
+            else:
+                ok, err = state.login(email_val, p1)
+            if not ok:
+                auth_state["error"] = err or "Что-то пошло не так"
+                page.views[-1] = auth_view()
+                page.update()
+                return
+            reset_ui_session()
+            state.record_activity()
+            page.theme_mode = (ft.ThemeMode.DARK
+                               if state.progress.get("theme_mode") == "dark"
+                               else ft.ThemeMode.LIGHT)
+            navigate("/")
+
+        def switch_mode(new_mode):
+            auth_state["email"] = email_field.value or ""
+            auth_state["pass"] = pass_field.value or ""
+            auth_state["pass2"] = pass2_field.value or ""
+            auth_state["mode"] = new_mode
+            auth_state["error"] = ""
+            page.views[-1] = auth_view()
+            page.update()
+
+        def continue_guest(e):
+            state.login_guest()
+            reset_ui_session()
+            state.record_activity()
+            page.theme_mode = (ft.ThemeMode.DARK
+                               if state.progress.get("theme_mode") == "dark"
+                               else ft.ThemeMode.LIGHT)
+            navigate("/")
+
+        pass_field.on_submit = submit
+        pass2_field.on_submit = submit
+
+        def tab(label, key):
+            active = auth_state["mode"] == key
+            return ft.Container(
+                content=ft.Text(label, weight=ft.FontWeight.BOLD, size=13,
+                                color=ft.Colors.WHITE if active else ft.Colors.GREY_700),
+                bgcolor=ft.Colors.BLUE_500 if active else ft.Colors.TRANSPARENT,
+                padding=ft.Padding(left=16, right=16, top=9, bottom=9),
+                border_radius=12,
+                on_click=lambda e, k=key: switch_mode(k),
+            )
+
+        tabs_row = ft.Row([tab("Вход", "login"), tab("Регистрация", "register")],
+                          spacing=8, alignment=ft.MainAxisAlignment.CENTER)
+
+        error_box = ft.Container(
+            content=ft.Row([
+                ft.Icon(ft.Icons.ERROR_OUTLINE, color=ft.Colors.RED_500, size=18),
+                ft.Text(auth_state["error"], color=ft.Colors.RED_500, size=12, expand=True),
+            ]),
+            bgcolor=ft.Colors.with_opacity(0.1, ft.Colors.RED),
+            padding=10, border_radius=10,
+            visible=bool(auth_state["error"]),
+        )
+
+        submit_btn = ft.Button(
+            content=ft.Text("Войти" if mode == "login" else "Зарегистрироваться",
+                            color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD, size=14),
+            bgcolor=ft.Colors.BLUE_500,
+            height=48, expand=True,
+            on_click=submit,
+        )
+
+        guest_btn = ft.TextButton(
+            content=ft.Row([
+                ft.Icon(ft.Icons.PERSON_OUTLINE, size=18, color=ft.Colors.GREY_700),
+                ft.Text("Продолжить как гость", color=ft.Colors.GREY_700, size=13),
+            ], alignment=ft.MainAxisAlignment.CENTER, tight=True),
+            on_click=continue_guest,
+        )
+
+        logo = ft.Container(
+            content=ft.Text("🧠", size=40),
+            width=76, height=76,
+            alignment=ft.Alignment.CENTER,
+            bgcolor=ft.Colors.with_opacity(0.15, ft.Colors.BLUE),
+            border_radius=22,
+        )
+
+        card = ft.Container(
+            content=ft.Column([
+                logo,
+                ft.Text("Perfect English", size=24, weight=ft.FontWeight.BOLD),
+                ft.Text("Войдите или создайте аккаунт", size=13, color=ft.Colors.GREY_600),
+                ft.Container(height=4),
+                tabs_row,
+                ft.Container(height=4),
+                email_field,
+                pass_field,
+                pass2_field,
+                error_box,
+                submit_btn,
+                ft.Container(height=2),
+                guest_btn,
+                ft.Text("Данные хранятся локально на устройстве", size=10,
+                        color=ft.Colors.GREY_500, italic=True),
+            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=10),
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            padding=24, border_radius=24,
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.2, ft.Colors.BLUE)),
+            shadow=ft.BoxShadow(blur_radius=30,
+                                color=ft.Colors.with_opacity(0.15, ft.Colors.BLACK),
+                                offset=ft.Offset(0, 10)),
+            width=float("inf"),
+        )
+
+        body = ft.Column([
+            ft.Container(height=20),
+            card,
+            ft.Container(height=20),
+        ], horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+           scroll=ft.ScrollMode.AUTO, expand=True)
+
+        return ft.View(
+            controls=[
+                ft.AppBar(
+                    title=ft.Text("Perfect English", weight=ft.FontWeight.BOLD, size=17),
+                    bgcolor=ft.Colors.TRANSPARENT,
+                    actions=[ft.IconButton(ft.Icons.BRIGHTNESS_6,
+                                           icon_color=ft.Colors.ORANGE_400,
+                                           on_click=toggle_theme)],
+                ),
+                wrap(body, SAFE_BOTTOM_NO_NAV),
+            ],
+            padding=0, spacing=0
+        )
+
+    # --- ВЫБОР ТЕМЫ КВИЗА ---
     def quiz_select_view():
         cards = []
         all_words = all_words_flat()
@@ -979,7 +1217,8 @@ def main(page: ft.Page):
             ft.Text("До 10 случайных вопросов", size=11, color=ft.Colors.GREY_600),
             ft.Container(height=10),
             ft.Column(cards, spacing=0),
-        ], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True)
+        ], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True,
+           horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
         return ft.View(
             controls=[
@@ -1032,11 +1271,12 @@ def main(page: ft.Page):
         state.save_progress()
 
     def go_back_from_quiz():
-        """Возврат туда, откуда пришли в тест."""
         source = current_quiz.get("source", "select")
         if source == "cards" and current_cards_data.get("words"):
             current_cards_data["show_translation"] = False
             navigate("/flashcards")
+        elif source == "cards":
+            navigate("/section")
         else:
             navigate("/quiz_select")
 
@@ -1059,8 +1299,7 @@ def main(page: ft.Page):
             start_quiz_by_words(
                 [q["word"] for q in current_quiz["questions"]],
                 current_quiz["section_name"],
-                distractor_pool=[q["word"] for q in current_quiz["questions"]]
-                                 + all_words_flat(),
+                distractor_pool=all_words_flat(),
                 source=current_quiz.get("source", "select"),
             )
 
@@ -1621,7 +1860,8 @@ def main(page: ft.Page):
                       ft.Colors.AMBER_600),
             promo_hint,
             history_block,
-        ], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True)
+        ], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True,
+           horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
         return ft.View(
             controls=[
@@ -1643,7 +1883,7 @@ def main(page: ft.Page):
 
         def on_search(e):
             results_list.controls.clear()
-            query = e.control.value.lower()
+            query = (e.control.value or "").lower().strip()
             if not query:
                 page.update()
                 return
@@ -1667,19 +1907,23 @@ def main(page: ft.Page):
                 )
             page.update()
 
+        search_field = ft.TextField(
+            hint_text="Введите слово…",
+            on_change=on_search,
+            prefix_icon=ft.Icons.SEARCH,
+            border_radius=14, filled=True,
+            focused_border_color=ft.Colors.BLUE_500,
+            text_size=13,
+            width=float("inf"),
+            content_padding=ft.Padding(left=14, right=14, top=10, bottom=10),
+        )
+
         body = ft.Column([
-            ft.TextField(
-                hint_text="Введите слово…",
-                on_change=on_search,
-                prefix_icon=ft.Icons.SEARCH,
-                border_radius=14, filled=True,
-                focused_border_color=ft.Colors.BLUE_500,
-                text_size=13,
-                content_padding=ft.Padding(left=14, right=14, top=10, bottom=10),
-            ),
+            search_field,
             ft.Container(height=8),
             results_list,
-        ], expand=True, spacing=0)
+        ], expand=True, spacing=0,
+           horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
         return ft.View(
             controls=[
@@ -1780,7 +2024,8 @@ def main(page: ft.Page):
             stat_card("⭐", "В избранном", str(len(state.progress["favorites"])), ft.Colors.PINK_500),
             stat_card("🧠", "Пройдено тестов", str(total_quizzes), ft.Colors.DEEP_ORANGE_400),
             stat_card("🎯", "Средний результат", f"{accuracy}%", ft.Colors.GREEN_600),
-        ], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True)
+        ], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True,
+           horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
         return ft.View(
             controls=[
@@ -1801,7 +2046,11 @@ def main(page: ft.Page):
             padding=0, spacing=0
         )
 
-    navigate("/")
+    if state.current_user:
+        state.record_activity()
+        navigate("/")
+    else:
+        navigate("/auth")
 
 
 ft.run(main)
